@@ -93,14 +93,16 @@ const CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbyxvteR4zrRylmSpSdVV_nQvquKpjk-s0JCUHcE3cyEfFW8lyr6z4oFieA2ALEHccDE/exec',
   QR_PREFIX: 'SR1:', // ต้องตรงกับ Code.gs
   STATIONS: [
-    ['1', 'ฐาน 1'], ['2', 'ฐาน 2'], ['3', 'ฐาน 3'], ['4', 'ฐาน 4'],
-    ['5', 'ฐาน 5'], ['6', 'ฐาน 6'], ['7', 'ฐาน 7'], ['R', 'จุดแลกของรางวัล']
+    ['1', 'CG'], ['2', 'HEC'], ['3', 'PM'], ['4', 'TEC'],
+    ['5', 'SCM'], ['6', 'BGA'], ['7', 'Game'], ['R', 'Redeem rewards']
   ]
 };
 /* =========================================== */
 
 const LS_AUTH = 'sr_staff_v1';
+const stLabel = (id) => (CONFIG.STATIONS.find((x) => x[0] === String(id)) || [0, id])[1];
 const LS_QUEUE = 'sr_queue_v1';
+const RETRYABLE = ['BUSY', 'SERVER_ERROR'];
 const $ = (id) => document.getElementById(id);
 let auth = null;
 let cam = null, camState = 'off';
@@ -113,7 +115,7 @@ function lsGet(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.
 function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 
 /* ---------- api ---------- */
-async function api(payload, timeoutMs = 12000) {
+async function api(payload, timeoutMs = 15000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -263,7 +265,13 @@ async function submit(who) {
   showResult('wait', 'กำลังตรวจสอบ...', '');
   try {
     const r = await api(Object.assign({ action: 'scan', station: auth.station, pin: auth.pin }, who));
-    renderScan(r);
+    // ระบบหนัก/ขัดข้องชั่วคราว: ฐานสะสมแต้มให้เก็บเข้าคิวแล้วส่งซ้ำเอง (ส่งซ้ำได้ ไม่บวกแต้มเบิ้ล)
+    if (!r.ok && RETRYABLE.includes(r.error) && auth.mode === 'stamp') {
+      enqueue(who);
+      showResult('warn', 'ระบบหนัก — บันทึกไว้แล้ว', 'ให้ผู้เล่นไปต่อได้เลย\nระบบจะส่งแต้มให้อัตโนมัติ');
+    } else {
+      renderScan(r);
+    }
   } catch (e) {
     if (auth.mode === 'stamp') {
       enqueue(who);
@@ -284,11 +292,15 @@ function renderScan(r) {
     return;
   }
   switch (r.error) {
-    case 'NOT_COMPLETE': showResult('bad', 'ยังไม่ครบ — ห้ามแจก', `${r.name}\nขาดฐาน ${(r.missing || []).join(', ')}`); break;
-    case 'ALREADY_REDEEMED': showResult('bad', 'แลกไปแล้ว — ห้ามแจกซ้ำ', `${r.name}\nเมื่อ ${r.redeemedAt}`); break;
+    case 'NOT_COMPLETE': showResult('bad', 'ยังไม่ครบ — ห้ามแจก', `${r.name}\nขาดฐาน ${(r.missing || []).map(stLabel).join(', ')}`); break;
+    case 'ALREADY_REDEEMED':
+      // เพิ่งบันทึกไม่ถึง 3 นาที = น่าจะเป็นคนเดิมที่สแกนรอบแรกแล้วเน็ตค้าง
+      if (r.recent) showResult('warn', `เพิ่งบันทึกแลกเมื่อ ${r.redeemedAt}`, `${r.name}\nถ้าคนนี้ยังไม่ได้รับของ (เพิ่งสแกนเมื่อกี้) แจกได้`);
+      else showResult('bad', 'แลกไปแล้ว — ห้ามแจกซ้ำ', `${r.name}\nเมื่อ ${r.redeemedAt}`);
+      break;
     case 'NOT_FOUND': showResult('bad', 'ไม่พบผู้เล่น', 'ให้ผู้เล่นเปิดหน้าลงทะเบียนใน LINE ใหม่'); break;
     case 'BAD_PIN': logout('PIN ถูกเปลี่ยน กรุณาเข้าสู่ระบบใหม่'); break;
-    case 'BUSY': showResult('warn', 'ระบบไม่ว่าง', 'สแกนใหม่อีกครั้ง'); break;
+    case 'BUSY': case 'SERVER_ERROR': showResult('warn', 'ระบบหนักชั่วคราว', 'รอ 3 วินาทีแล้วสแกนใหม่'); break;
     default: showResult('bad', 'เกิดข้อผิดพลาด', r.message || r.error || '');
   }
 }
@@ -315,7 +327,7 @@ async function flushQueue() {
       let r;
       try { r = await api(payload); } catch (e) { break; } // ยังออฟไลน์ ไว้ลองรอบหน้า
       if (r.ok) sessionOk += r.result === 'STAMPED' ? 1 : 0;
-      else if (r.error === 'BUSY') break;
+      else if (RETRYABLE.includes(r.error)) break; // ไว้ลองรอบหน้า ไม่ทิ้ง
       else failedQueued++;
       lsSet(LS_QUEUE, lsGet(LS_QUEUE, []).filter((x) => x.id !== item.id));
       updateMeta();
@@ -326,6 +338,10 @@ async function flushQueue() {
   }
 }
 setInterval(flushQueue, 10000);
+// เตือนถ้าจะปิด/รีเฟรชหน้าทั้งที่ยังมีแต้มค้างส่ง
+window.addEventListener('beforeunload', (e) => {
+  if (lsGet(LS_QUEUE, []).length) { e.preventDefault(); e.returnValue = ''; }
+});
 window.addEventListener('online', flushQueue);
 
 /* ---------- keep screen on ---------- */
