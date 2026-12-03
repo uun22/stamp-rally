@@ -202,7 +202,7 @@ async function logout(msg) {
 function enterScan() {
   $('login').hidden = true; $('scan').hidden = false;
   document.body.classList.toggle('redeem', auth.mode === 'redeem');
-  $('stName').textContent = auth.stationName;
+  $('stName').textContent = stLabel(auth.station);
   $('stHint').textContent = auth.mode === 'redeem'
     ? `ตรวจว่าครบ ${auth.total} ฐานแล้วจึงแจกของ`
     : 'สแกน QR ผู้เล่นหลังเล่นจบ';
